@@ -328,7 +328,15 @@ async function explain(
         },
       ],
     },
-    ctx.signal ? { signal: ctx.signal } : undefined,
+    {
+      signal: ctx.signal,
+      // Providers that route by session (opencode-go requires it: 400
+      // MissingSessionID without this) reject a request that omits it.
+      sessionId: ctx.sessionManager.getSessionId(),
+      // The explanation is its own question, not a turn of the conversation:
+      // never let it overwrite the session's server-side thread/continuation.
+      disableContinuation: true,
+    },
   );
   const text = response.content
     .filter((c): c is { type: "text"; text: string } => c.type === "text")
