@@ -1,6 +1,6 @@
 {
   "name": "pi-permission-explain",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "On-demand plain-English explanations for pi-permission-system prompts",
   "type": "module",
   "keywords": [
@@ -35,8 +35,8 @@
     }
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "0.87.1",
-    "@earendil-works/pi-tui": "0.87.1",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@earendil-works/pi-tui": "1.11.0",
     "@types/node": "^22",
     "typescript": "^5"
   },

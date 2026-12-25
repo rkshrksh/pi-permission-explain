@@ -37,20 +37,41 @@ interface ExplainConfig {
 }
 
 /** Shape we read off the permission bus; every field is validated. */
+interface UiPromptDecidingPath {
+  path?: unknown;
+  effect?: unknown;
+  effectSource?: unknown;
+}
+
+interface UiPromptRequester {
+  agentName?: unknown;
+  forwarded?: unknown;
+  sessionId?: unknown;
+}
+
 interface UiPromptRequestFacts {
   surface?: unknown;
   toolName?: unknown;
+  invokedToolName?: unknown;
   value?: unknown;
   matchedPattern?: unknown;
+  matchedSpelling?: unknown;
+  commandContext?: unknown;
   executedUnit?: unknown;
+  decidingPath?: UiPromptDecidingPath | null;
+  otherAskingUnits?: unknown;
+  requester?: UiPromptRequester | null;
 }
 
 /** Forwarding context for an ask raised by a subagent. */
 interface ForwardedPromptContext {
   requesterAgentName?: unknown;
+  requesterSessionId?: unknown;
 }
 
 interface UiPromptEvent {
+  source?: unknown;
+  agentName?: unknown;
   requestId?: unknown;
   surface?: unknown;
   value?: unknown;
@@ -58,10 +79,16 @@ interface UiPromptEvent {
   forwarding?: ForwardedPromptContext | null;
 }
 
+type ExplainFacts = Record<string, string | string[]>;
+
 const SYSTEM_PROMPT = [
   "You explain, in one sentence, an action an AI coding agent is about to take",
   "and that needs a human's permission. You are given the action's facts as JSON:",
   "the tool, what gates it, the target value, and the matched rule.",
+  "If alsoCovers is present, the human's answer also covers those commands, so mention them.",
+  "commandContext names where the command runs: a command substitution, process substitution, subshell, or a wrapper's payload or indirection.",
+  "matchedSpelling is the spelling the rule matched.",
+  "pathEffect (read, write, or unproven) is the filesystem effect that decided the ask.",
   "Reply with ONE short sentence (max 140 characters), plain English, no markdown,",
   "no code fences, no preamble. Say what the action does and what it changes.",
   "If it is destructive, irreversible, or touches the network, secrets, or remote",
@@ -74,7 +101,7 @@ export default function permissionExplainExtension(pi: ExtensionAPI): void {
   let config: { key: string; model?: string } = { key: DEFAULT_KEY };
   // The prompt currently on screen, if any, and what the key acts on.
   let activeRequestId: string | undefined;
-  let activeFacts: Record<string, string> | undefined;
+  let activeFacts: ExplainFacts | undefined;
   // Why seq: a slow explanation for a prompt that is already answered must not
   // paint over the next one.
   let seq = 0;
@@ -286,7 +313,7 @@ function resolveConfig(config: ExplainConfig): { key: string; model?: string } {
 /** Ask the model for a one-sentence explanation; undefined on any failure. */
 async function explain(
   ctx: ExtensionContext,
-  facts: Record<string, string>,
+  facts: ExplainFacts,
   model: NonNullable<ReturnType<ExtensionContext["modelRegistry"]["find"]>>,
 ): Promise<string | undefined> {
   const response = await ctx.modelRegistry.complete(
@@ -318,9 +345,9 @@ async function explain(
  * One shape for every surface: a bash command, a path, an MCP target, or a
  * skill name.
  */
-function describeRequest(event: UiPromptEvent): Record<string, string> | undefined {
+function describeRequest(event: UiPromptEvent): ExplainFacts | undefined {
   const request = event.request ?? {};
-  const facts: Record<string, string> = {};
+  const facts: ExplainFacts = {};
 
   const tool = firstString(request.toolName, event.surface);
   if (tool) facts.tool = tool;
@@ -328,14 +355,49 @@ function describeRequest(event: UiPromptEvent): Record<string, string> | undefin
   const gate = firstString(request.surface);
   if (gate && gate !== tool) facts.gatedBy = gate;
 
+  const invokedAs = firstString(request.invokedToolName);
+  if (invokedAs && invokedAs !== tool) facts.invokedAs = invokedAs;
+
   const value = firstString(request.executedUnit, request.value, event.value);
   if (value) facts[gate === "bash" ? "command" : "value"] = value;
 
   const rule = firstString(request.matchedPattern);
   if (rule) facts.matchedRule = rule;
 
+  const matchedSpelling = firstString(request.matchedSpelling);
+  if (matchedSpelling && matchedSpelling !== value) facts.matchedSpelling = matchedSpelling;
+
+  const commandContext = firstString(request.commandContext);
+  if (commandContext) facts.commandContext = commandContext;
+
+  const decidingPath = request.decidingPath;
+  const path = firstString(decidingPath?.path);
+  if (path && path !== value) facts.path = path;
+  const pathEffect = firstString(decidingPath?.effect);
+  if (pathEffect) facts.pathEffect = pathEffect;
+
+  if (Array.isArray(request.otherAskingUnits)) {
+    const otherUnits = request.otherAskingUnits
+      .filter((unit): unit is string => typeof unit === "string")
+      .map((unit) => unit.trim())
+      .filter((unit) => unit !== "");
+    if (otherUnits.length > 0) facts.alsoCovers = otherUnits;
+  }
+
+  const source = firstString(event.source);
+  if (source) facts.source = source;
+
+  if (!event.forwarding) {
+    const agent = firstString(request.requester?.agentName, event.agentName);
+    if (agent) facts.agent = agent;
+  }
+
   if (event.forwarding) {
-    facts.requestedBy = `subagent ${firstString(event.forwarding.requesterAgentName) ?? "unknown"}`;
+    const requesterAgent = firstString(
+      event.forwarding.requesterAgentName,
+      request.requester?.agentName,
+    );
+    facts.requestedBy = `subagent ${requesterAgent ?? "unknown"}`;
   }
 
   return Object.keys(facts).length > 0 ? facts : undefined;
@@ -382,6 +444,154 @@ if (process.env.PERMISSION_EXPLAIN_SELFCHECK) {
   }
   if (describeRequest({ forwarding: null }) !== undefined) {
     throw new Error("describeRequest(null forwarding) should be undefined");
+  }
+  const otherUnits = describeRequest({
+    surface: "bash",
+    value: "npm test && git status",
+    request: {
+      surface: "bash",
+      toolName: "bash",
+      value: "npm test && git status",
+      otherAskingUnits: ["npm test", "git status"],
+    },
+  });
+  if (JSON.stringify(otherUnits?.alsoCovers) !== JSON.stringify(["npm test", "git status"])) {
+    throw new Error(`describeRequest(otherAskingUnits) = ${JSON.stringify(otherUnits)}`);
+  }
+  for (const emptyUnits of [[], ["  "]]) {
+    const withoutUnits = describeRequest({
+      surface: "bash",
+      value: "npm test",
+      request: { surface: "bash", toolName: "bash", value: "npm test", otherAskingUnits: emptyUnits },
+    });
+    if (withoutUnits && "alsoCovers" in withoutUnits) {
+      throw new Error(`describeRequest(empty otherAskingUnits) = ${JSON.stringify(withoutUnits)}`);
+    }
+  }
+  const commandContext = describeRequest({
+    surface: "bash",
+    value: "cat $(id)",
+    request: {
+      surface: "bash",
+      toolName: "bash",
+      value: "cat $(id)",
+      commandContext: "command_substitution",
+    },
+  });
+  if (commandContext?.commandContext !== "command_substitution") {
+    throw new Error(`describeRequest(commandContext) = ${JSON.stringify(commandContext)}`);
+  }
+  const decidingPath = describeRequest({
+    surface: "write",
+    value: "cat > /etc/hosts",
+    request: {
+      surface: "bash",
+      toolName: "bash",
+      value: "cat > /etc/hosts",
+      decidingPath: { path: "/etc/hosts", effect: "write", effectSource: "syntax" },
+    },
+  });
+  if (decidingPath?.path !== "/etc/hosts" || decidingPath.pathEffect !== "write") {
+    throw new Error(`describeRequest(decidingPath) = ${JSON.stringify(decidingPath)}`);
+  }
+  const samePath = describeRequest({
+    surface: "write",
+    value: "/etc/hosts",
+    request: {
+      surface: "bash",
+      toolName: "bash",
+      value: "/etc/hosts",
+      decidingPath: { path: "/etc/hosts", effect: "write", effectSource: "syntax" },
+    },
+  });
+  if (!samePath || "path" in samePath || samePath.pathEffect !== "write") {
+    throw new Error(`describeRequest(decidingPath same path) = ${JSON.stringify(samePath)}`);
+  }
+  const invokedAs = describeRequest({
+    surface: "bash",
+    value: "ls",
+    request: {
+      surface: "bash",
+      toolName: "bash",
+      invokedToolName: "exec_command",
+      value: "ls",
+    },
+  });
+  if (invokedAs?.invokedAs !== "exec_command") {
+    throw new Error(`describeRequest(invokedToolName) = ${JSON.stringify(invokedAs)}`);
+  }
+  const sameInvokedAs = describeRequest({
+    surface: "bash",
+    value: "ls",
+    request: {
+      surface: "bash",
+      toolName: "bash",
+      invokedToolName: "bash",
+      value: "ls",
+    },
+  });
+  if (sameInvokedAs && "invokedAs" in sameInvokedAs) {
+    throw new Error(`describeRequest(same invokedToolName) = ${JSON.stringify(sameInvokedAs)}`);
+  }
+  const matchedSpelling = describeRequest({
+    surface: "bash",
+    value: "~/secret",
+    request: {
+      surface: "bash",
+      toolName: "bash",
+      value: "~/secret",
+      matchedSpelling: "/home/me/secret",
+    },
+  });
+  if (matchedSpelling?.matchedSpelling !== "/home/me/secret") {
+    throw new Error(`describeRequest(matchedSpelling) = ${JSON.stringify(matchedSpelling)}`);
+  }
+  const sameSpelling = describeRequest({
+    surface: "bash",
+    value: "/home/me/secret",
+    request: {
+      surface: "bash",
+      toolName: "bash",
+      value: "/home/me/secret",
+      matchedSpelling: "/home/me/secret",
+    },
+  });
+  if (sameSpelling && "matchedSpelling" in sameSpelling) {
+    throw new Error(`describeRequest(same matchedSpelling) = ${JSON.stringify(sameSpelling)}`);
+  }
+  const skillSource = describeRequest({
+    source: "skill_read",
+    agentName: "Explore",
+    request: { surface: "skill_read", toolName: "read", value: "SKILL.md" },
+  });
+  if (skillSource?.source !== "skill_read" || skillSource.agent !== "Explore") {
+    throw new Error(`describeRequest(source/agent) = ${JSON.stringify(skillSource)}`);
+  }
+  const forwardedWithSource = describeRequest({
+    source: "skill_read",
+    agentName: "Explore",
+    request: { surface: "skill_read", toolName: "read", value: "SKILL.md" },
+    forwarding: { requesterAgentName: "Planner" },
+  });
+  if (
+    forwardedWithSource?.requestedBy !== "subagent Planner" ||
+    "agent" in (forwardedWithSource ?? {})
+  ) {
+    throw new Error(`describeRequest(forwarded source) = ${JSON.stringify(forwardedWithSource)}`);
+  }
+  const forwardedFallback = describeRequest({
+    surface: "bash",
+    value: "rm -rf /tmp/x",
+    request: {
+      surface: "bash",
+      toolName: "bash",
+      value: "rm -rf /tmp/x",
+      requester: { agentName: "Explore" },
+    },
+    forwarding: { requesterAgentName: null },
+  });
+  if (forwardedFallback?.requestedBy !== "subagent Explore") {
+    throw new Error(`describeRequest(forwarded fallback) = ${JSON.stringify(forwardedFallback)}`);
   }
   if (resolveConfig({}).key !== DEFAULT_KEY) {
     throw new Error("resolveConfig default key");

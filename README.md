@@ -32,12 +32,12 @@ No other dependency: it reads the event facts directly and does not import the p
 
 ## Compatibility
 
-Compatibility is defined by the event contract, not by the dialog: this extension works with any permission package that emits the `permissions:ui_prompt` and `permissions:decision` events with the same payload shape.
+Compatibility is defined by the event contract, not by the dialog: this extension works with any permission package that emits the `permissions:ui_prompt` and `permissions:decision` events with the same payload shape. Upstream guarantees fields are additive (no removal or rename without a major version), and this extension reads every field defensively, so older versions keep working.
 
-- **Works:** [`@gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/tree/main/packages/pi-permission-system), and faithful forks of it. Verified against [`@xzzpig/pi-permission-system`](https://www.npmjs.com/package/@xzzpig/pi-permission-system) (a fork of v35.0.0), whose payload is identical.
+- **Works:** [`@gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/tree/main/packages/pi-permission-system) (now 58.x, requires pi >= 1.0.0), and faithful forks of it. Both upstream 58.1.0 and the fork [`@xzzpig/pi-permission-system`](https://www.npmjs.com/package/@xzzpig/pi-permission-system) 1.10.1 (a fork of upstream v53.0.0) were checked against the current published payload and carry the same fields (the fork's `commandContext` enum adds `wrapper_payload` and `wrapper_indirection` values, which pass through unchanged).
 - **Does not work:** permission addons with their own mechanism. With these, the extension loads and stays inert — no hint, no key, no model call. Examples: [`pi-permission-system` by MasuRII](https://www.npmjs.com/package/pi-permission-system) (emits its own `pi-permission-system:permission-request` channel) and [`pi-verdict`](https://www.npmjs.com/package/pi-verdict) (no cross-extension events; it decides and prompts internally).
 
-A fork works because it shares the contract, not by design, so a future fork release could diverge. Install only one permission system at a time.
+A fork shares the contract, not a guarantee: a future fork release could still diverge. Install only one permission system at a time.
 
 ## Install
 
@@ -82,7 +82,7 @@ Reload pi (`/reload`) after editing. The file is optional — missing, the defau
 
 ## How it works
 
-- On `permissions:ui_prompt`, it records the ask's facts (`tool`, `gatedBy`, `command`/`value`, `matchedRule`).
+- On `permissions:ui_prompt`, it records the ask's facts (`tool`, `gatedBy`, `command`/`value`, `matchedRule`, `requestedBy`, plus `source`, `agent`, `invokedAs`, `matchedSpelling`, `commandContext`, `path` + `pathEffect`, and `alsoCovers` for other bash units the same answer also covers).
 - A `ctx.ui.onTerminalInput` listener runs before the focused dialog sees a key, so the configured key is intercepted only while a prompt is open; everywhere else it passes through untouched.
 - On the key, it calls `ctx.modelRegistry.complete(...)` with the facts as JSON and renders the reply in a widget.
 - On `permissions:decision` (or session shutdown), it clears the widget.
